@@ -345,7 +345,7 @@ def _difficulty_tier(difficulty: int) -> str:
 
 
 def _pick_representative(results):
-    """Pick the most informative puzzle result to display alongside the strategy."""
+    """Pick one puzzle result to display alongside the strategy."""
     with_games = [r for r in results if r.get("game") is not None]
     if not with_games:
         return None
@@ -359,7 +359,7 @@ def _pick_representative(results):
 
 
 def _summarize_tiers(results):
-    """Aggregate solved counts and per-puzzle results by difficulty tier."""
+    """Aggregate solved counts and results by difficulty tier."""
     tiers = {}
     for tier_name in ("Easy", "Medium", "Hard"):
         tier_results = [r for r in results if _difficulty_tier(r["difficulty"]) == tier_name]
@@ -376,7 +376,7 @@ def _summarize_tiers(results):
 
 
 def _compile_sandboxed_strategy(function):
-    """Validate and compile a model-written strategy once. Returns (status, strategy)."""
+    """Validate and compile a strategy once. Returns (status, strategy)."""
     if function is None:
         return "no_function", None
     ok, info = check_python_modules(function)
@@ -486,9 +486,7 @@ def _run_puzzle_list(function, puzzles, short_circuit_timeout = True):
 def play_suite(function, difficulties = SUITE_DIFFICULTIES, seed = None):
     """Sandbox a model-written strategy and play it across multiple difficulties.
 
-    Uses deterministic derived seeds from `seed` so every candidate in a GRPO group
-    faces the exact same puzzle suite. Returns a dict with per-puzzle `results`
-    (each containing difficulty, seed, outcome, valid_moves, game) plus aggregate counts.
+    Uses seeds derived from seed so every candidate in a group sees the same puzzles.
     """
     base_seed = random.randrange(1_000_000) if seed is None else int(seed)
     puzzles = [(int(d), base_seed * 1000 + i) for i, d in enumerate(difficulties)]
@@ -500,7 +498,6 @@ def check_rewards(solved_reward, reward_per_valid_move, no_valid_moves_reward,
                   difficulties = SUITE_DIFFICULTIES, max_difficulty = None):
     """Check the scores chosen for Reward 3 before training with them.
 
-    Defaults to `SUITE_DIFFICULTIES = (40, 45, 50)` (`max_difficulty = 50`).
     Raises ValueError with a hint when a value is missing or breaks one of the
     design rules; otherwise prints what example attempts would score.
     """
@@ -558,7 +555,7 @@ def check_rewards(solved_reward, reward_per_valid_move, no_valid_moves_reward,
 
 
 def greedy_baseline(puzzles = BENCHMARK_PUZZLES, verbose = True):
-    """Run the naive left-to-right greedy strategy on the benchmark as a score to beat."""
+    """Run a naive left-to-right greedy strategy on the benchmark as a baseline."""
     summary = _run_puzzle_list(GREEDY_STRATEGY_CODE, puzzles, short_circuit_timeout = False)
     if verbose:
         tier_text = ", ".join(
@@ -566,7 +563,7 @@ def greedy_baseline(puzzles = BENCHMARK_PUZZLES, verbose = True):
             for name, info in summary["tiers"].items()
         )
         print(
-            f"Score to beat — naive greedy scan: "
+            f"Naive greedy baseline: "
             f"{summary['solved']}/{summary['total']} solved, "
             f"{summary['avg_pct']:.1f}% legal moves "
             f"({summary['total_valid_moves']}/{summary['total_empty_cells']}; {tier_text})"
@@ -629,11 +626,7 @@ def _pick_attempt_representative(results):
 
 
 def evaluate_response(response, puzzles = BENCHMARK_PUZZLES):
-    """Extract the strategy from a model response and benchmark it on fixed puzzles.
-
-    Prints a tier-by-tier scoreboard and one representative puzzle side-by-side with
-    the extracted code, and returns the benchmark summary dict.
-    """
+    """Extract the strategy from a model response and benchmark it on fixed puzzles."""
     summary = _score_response(response, puzzles)
     function = summary["function"]
 
@@ -670,7 +663,7 @@ def evaluate_response(response, puzzles = BENCHMARK_PUZZLES):
     rep = summary["representative"]
     if rep is not None and rep["game"] is not None:
         print(
-            f"\nRepresentative puzzle (difficulty={rep['difficulty']}, seed={rep['seed']} — "
+            f"\nRepresentative puzzle (difficulty={rep['difficulty']}, seed={rep['seed']}: "
             f"{rep['valid_moves']}/{rep['difficulty']} valid moves, {rep['outcome']}):\n"
         )
         print_side_by_side(function, rep["game"].pretty())
@@ -679,12 +672,7 @@ def evaluate_response(response, puzzles = BENCHMARK_PUZZLES):
 
 
 def evaluate_responses(responses, puzzles = BENCHMARK_PUZZLES):
-    """Score a list of model completions on fixed puzzles and print reliability metrics.
-
-    Prints a concise per-attempt summary line, aggregate reliability metrics across all
-    attempts, and the best attempt's code side-by-side with one representative puzzle
-    (preferring the hardest solved puzzle, else the first failed puzzle).
-    """
+    """Score a list of model completions on fixed puzzles and print a summary."""
     puzzles = list(puzzles)
     responses = list(responses)
     n = len(responses)
@@ -702,7 +690,7 @@ def evaluate_responses(responses, puzzles = BENCHMARK_PUZZLES):
                 "disallowed_imports": "disallowed imports",
                 "compile_error": "compile error",
             }.get(attempt["status"], attempt["status"])
-            print(f"  Attempt {i}: 0/{total} solved (0.0% moves) — {reason}")
+            print(f"  Attempt {i}: 0/{total} solved (0.0% moves): {reason}")
         else:
             tier_text = ", ".join(
                 f"{name} {info['solved']}/{info['total']}"
@@ -752,8 +740,8 @@ def evaluate_responses(responses, puzzles = BENCHMARK_PUZZLES):
         rep = _pick_attempt_representative(best["results"])
         if rep is not None and rep["game"] is not None and best["function"] is not None:
             print(
-                f"\nBest attempt (#{best_idx + 1}, {best['solved']}/{total} solved) — "
-                f"representative puzzle (difficulty={rep['difficulty']}, seed={rep['seed']} — "
+                f"\nBest attempt (#{best_idx + 1}, {best['solved']}/{total} solved), "
+                f"representative puzzle (difficulty={rep['difficulty']}, seed={rep['seed']}: "
                 f"{rep['valid_moves']}/{rep['difficulty']} valid moves, {rep['outcome']}):\n"
             )
             print_side_by_side(best["function"], rep["game"].pretty())
@@ -804,11 +792,10 @@ _completion_index = 0
 
 def log_completion(function, valid_moves, game_state, reward, game = None,
                    suite = None, show_board = None):
-    """Append a scored completion to COMPLETIONS_LOG and print a compact summary.
+    """Append a scored completion to COMPLETIONS_LOG and print a summary.
 
-    In multi-puzzle suite mode (`suite` provided), prints one compact line per
-    candidate and only shows the side-by-side board when `show_board=True` (or
-    every 5th completion if `show_board` is omitted).
+    In suite mode, prints one line per candidate and shows the board when
+    show_board is True (or every 5th completion if omitted).
     """
     global _completion_index
     os.makedirs(os.path.dirname(COMPLETIONS_LOG), exist_ok = True)

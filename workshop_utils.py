@@ -40,7 +40,7 @@ def load_model(
         model_name = model_name,
         max_seq_length = max_seq_length,
         load_in_4bit = False, # False for LoRA 16bit
-        fast_inference = fast_inference, # Enable vLLM fast inference when supported
+        fast_inference = fast_inference, # Enable vLLM fast inference
     )
     model = FastVisionModel.get_peft_model(
         model,
@@ -78,7 +78,7 @@ def generate(model, tokenizer, question, max_new_tokens = 768, temperature = 1.0
 
 
 def generate_batch(model, tokenizer, question, n = 3, max_new_tokens = 768, temperature = 1.0):
-    """Generate n independent completions for one user message in a single parallel batch."""
+    """Generate n independent completions for one user message in a single batch."""
     text = tokenizer.apply_chat_template(
         [{"role": "user", "content": question}],
         tokenize = False,
@@ -109,10 +109,9 @@ def generate_batch(model, tokenizer, question, n = 3, max_new_tokens = 768, temp
 
 
 def _count_prompt_tokens(tokenizer, messages):
-    """Return the exact token count of the chat-templated prompt."""
-    # Gemma 4's multimodal processor defaults to tokenize=False on apply_chat_template()
-    # and raises TypeError on tokenize=True with plain-string content. Use the underlying
-    # text tokenizer with tokenize=True so we always count tokens rather than characters.
+    """Return the token count of the chat-templated prompt."""
+    # Gemma 4's multimodal processor returns text from apply_chat_template() by default,
+    # so call the underlying text tokenizer with tokenize=True to count tokens.
     text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
     try:
         encoded = text_tokenizer.apply_chat_template(
