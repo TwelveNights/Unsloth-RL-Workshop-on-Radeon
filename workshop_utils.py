@@ -26,7 +26,7 @@ gemma4_models = [
 
 
 def load_model(
-    model_name = "unsloth/gemma-4-E2B-it",
+    model_name = "unsloth/gemma-4-E4B-it",
     max_seq_length = 2048,
     lora_rank = 16,
     fast_inference = False,
@@ -75,6 +75,37 @@ def generate(model, tokenizer, question, max_new_tokens = 768, temperature = 1.0
         top_k = 64,
     )
     return tokenizer.decode(output[0][inputs["input_ids"].shape[1]:], skip_special_tokens = True)
+
+
+def generate_batch(model, tokenizer, question, n = 3, max_new_tokens = 768, temperature = 1.0):
+    """Generate n independent completions for one user message in a single parallel batch."""
+    text = tokenizer.apply_chat_template(
+        [{"role": "user", "content": question}],
+        tokenize = False,
+        add_generation_prompt = True,
+    )
+    device = getattr(model, "device", None)
+    if device is None or str(device) == "meta":
+        device = "cuda"
+    inputs = tokenizer(text = text, add_special_tokens = False, return_tensors = "pt").to(device)
+    prompt_len = inputs["input_ids"].shape[1]
+    batch_inputs = {
+        k: v.repeat(n, *([1] * (v.ndim - 1))) if hasattr(v, "repeat") and v.ndim >= 1 and v.shape[0] == 1 else v
+        for k, v in inputs.items()
+    }
+    outputs = model.generate(
+        **batch_inputs,
+        do_sample = True,
+        max_new_tokens = max_new_tokens,
+        use_cache = True,
+        temperature = temperature,
+        top_p = 0.95,
+        top_k = 64,
+    )
+    return [
+        tokenizer.decode(row[prompt_len:], skip_special_tokens = True)
+        for row in outputs
+    ]
 
 
 def _count_prompt_tokens(tokenizer, messages):

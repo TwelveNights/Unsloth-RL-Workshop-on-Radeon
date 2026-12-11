@@ -310,7 +310,7 @@ def play_strategy(function, difficulty = 40, seed = None):
     return game_state, valid_moves, game
 
 
-SUITE_DIFFICULTIES = (35, 40, 45)
+SUITE_DIFFICULTIES = (40, 45, 50)
 
 BENCHMARK_PUZZLES = (
     (25, 100), (30, 101),  # Easy
@@ -497,9 +497,10 @@ def play_suite(function, difficulties = SUITE_DIFFICULTIES, seed = None):
 
 def check_rewards(solved_reward, reward_per_valid_move, no_valid_moves_reward,
                   timeout_reward, exception_reward, difficulty = None,
-                  difficulties = SUITE_DIFFICULTIES):
+                  difficulties = SUITE_DIFFICULTIES, max_difficulty = None):
     """Check the scores chosen for Reward 3 before training with them.
 
+    Defaults to `SUITE_DIFFICULTIES = (40, 45, 50)` (`max_difficulty = 50`).
     Raises ValueError with a hint when a value is missing or breaks one of the
     design rules; otherwise prints what example attempts would score.
     """
@@ -521,7 +522,7 @@ def check_rewards(solved_reward, reward_per_valid_move, no_valid_moves_reward,
         suite_diffs = (int(difficulty),) if isinstance(difficulty, (int, float)) else tuple(int(d) for d in difficulty)
     else:
         suite_diffs = tuple(int(d) for d in difficulties)
-    max_difficulty = max(suite_diffs)
+    max_difficulty = max(suite_diffs) if max_difficulty is None else int(max_difficulty)
 
     problems = []
     if reward_per_valid_move <= 0:
@@ -573,42 +574,77 @@ def greedy_baseline(puzzles = BENCHMARK_PUZZLES, verbose = True):
     return summary
 
 
+def _score_response(response, puzzles):
+    """Extract, validate, and run one model response on a puzzle list without printing."""
+    puzzles = list(puzzles)
+    total_empty = sum(d for d, _ in puzzles)
+    function = extract_function(response)
+    if function is None:
+        return {
+            "status": "no_function",
+            "solved": 0,
+            "total": len(puzzles),
+            "total_valid_moves": 0,
+            "total_empty_cells": total_empty,
+            "avg_valid_moves": 0.0,
+            "avg_pct": 0.0,
+            "tiers": {},
+            "results": [],
+            "representative": None,
+            "representative_game": None,
+            "function": None,
+        }
+
+    ok, info = check_python_modules(function)
+    if "error" in info or not ok:
+        return {
+            "status": "no_function" if "error" in info else "disallowed_imports",
+            "solved": 0,
+            "total": len(puzzles),
+            "total_valid_moves": 0,
+            "total_empty_cells": total_empty,
+            "avg_valid_moves": 0.0,
+            "avg_pct": 0.0,
+            "tiers": {},
+            "results": [],
+            "representative": None,
+            "representative_game": None,
+            "function": function,
+        }
+
+    summary = _run_puzzle_list(function, puzzles, short_circuit_timeout = True)
+    summary["function"] = function
+    return summary
+
+
+def _pick_attempt_representative(results):
+    """Pick the hardest solved puzzle, else the first failed puzzle with a board."""
+    with_games = [r for r in results if r.get("game") is not None]
+    if not with_games:
+        return None
+    solved = [r for r in with_games if r["outcome"] == "success"]
+    if solved:
+        return max(solved, key = lambda r: (r["difficulty"], r["valid_moves"]))
+    return with_games[0]
+
+
 def evaluate_response(response, puzzles = BENCHMARK_PUZZLES):
     """Extract the strategy from a model response and benchmark it on fixed puzzles.
 
     Prints a tier-by-tier scoreboard and one representative puzzle side-by-side with
     the extracted code, and returns the benchmark summary dict.
     """
-    puzzles = list(puzzles)
-    function = extract_function(response)
-    if function is None:
-        print("No `strategy` function found in the output (prose instead of code), nothing to play.")
-        return {
-            "status": "no_function",
-            "solved": 0,
-            "total": len(puzzles),
-            "avg_pct": 0.0,
-            "tiers": {},
-            "results": [],
-            "function": None,
-        }
+    summary = _score_response(response, puzzles)
+    function = summary["function"]
 
-    ok, info = check_python_modules(function)
-    if "error" in info or not ok:
+    if summary["status"] == "no_function" and function is None:
+        print("No `strategy` function found in the output (prose instead of code), nothing to play.")
+        return summary
+
+    if summary["status"] in ("no_function", "disallowed_imports"):
         print("Extracted function uses disallowed imports or has syntax errors, nothing to play.")
         print(function)
-        return {
-            "status": "no_function" if "error" in info else "disallowed_imports",
-            "solved": 0,
-            "total": len(puzzles),
-            "avg_pct": 0.0,
-            "tiers": {},
-            "results": [],
-            "function": function,
-        }
-
-    summary = _run_puzzle_list(function, puzzles, short_circuit_timeout = True)
-    summary["function"] = function
+        return summary
 
     if summary["status"] == "compile_error":
         print("Extracted function failed to compile in the sandbox, nothing to play.")
@@ -640,6 +676,107 @@ def evaluate_response(response, puzzles = BENCHMARK_PUZZLES):
         print_side_by_side(function, rep["game"].pretty())
 
     return summary
+
+
+def evaluate_responses(responses, puzzles = BENCHMARK_PUZZLES):
+    """Score a list of model completions on fixed puzzles and print reliability metrics.
+
+    Prints a concise per-attempt summary line, aggregate reliability metrics across all
+    attempts, and the best attempt's code side-by-side with one representative puzzle
+    (preferring the hardest solved puzzle, else the first failed puzzle).
+    """
+    puzzles = list(puzzles)
+    responses = list(responses)
+    n = len(responses)
+    total = len(puzzles)
+    greedy_solved = 1 if tuple(puzzles) == BENCHMARK_PUZZLES else greedy_baseline(puzzles, verbose = False)["solved"]
+    half_threshold = (total + 1) // 2
+
+    attempts = [_score_response(resp, puzzles) for resp in responses]
+
+    print(f"=== {total}-Puzzle Sudoku Benchmark ({n} attempt{'s' if n != 1 else ''}) ===")
+    for i, attempt in enumerate(attempts, 1):
+        if attempt["status"] != "ok":
+            reason = {
+                "no_function": "no valid strategy function",
+                "disallowed_imports": "disallowed imports",
+                "compile_error": "compile error",
+            }.get(attempt["status"], attempt["status"])
+            print(f"  Attempt {i}: 0/{total} solved (0.0% moves) — {reason}")
+        else:
+            tier_text = ", ".join(
+                f"{name} {info['solved']}/{info['total']}"
+                for name, info in attempt["tiers"].items()
+            )
+            notes = []
+            n_exc = sum(1 for r in attempt["results"] if r["outcome"] == "exception")
+            n_to = sum(1 for r in attempt["results"] if r["outcome"] == "timeout")
+            if n_exc:
+                notes.append(f"{n_exc} exception{'s' if n_exc != 1 else ''}")
+            if n_to:
+                notes.append(f"{n_to} timeout{'s' if n_to != 1 else ''}")
+            note_str = f" ({', '.join(notes)})" if notes else ""
+            print(
+                f"  Attempt {i}: {attempt['solved']}/{total} solved "
+                f"({attempt['avg_pct']:.1f}% moves, "
+                f"{attempt['total_valid_moves']}/{attempt['total_empty_cells']}) "
+                f"| {tier_text}{note_str}"
+            )
+
+    solved_counts = [a["solved"] for a in attempts]
+    avg_solved = (sum(solved_counts) / n) if n else 0.0
+    avg_moves_pct = (sum(a["avg_pct"] for a in attempts) / n) if n else 0.0
+    best_solved = max(solved_counts) if solved_counts else 0
+    at_least_half = sum(1 for s in solved_counts if s >= half_threshold)
+    beat_greedy = sum(1 for s in solved_counts if s > greedy_solved)
+
+    print(
+        f"Average: {avg_solved:.1f}/{total} solved ({avg_moves_pct:.1f}% moves) | "
+        f"{at_least_half}/{n} attempts solved >= {half_threshold}/{total} | "
+        f"{beat_greedy}/{n} beat greedy ({greedy_solved}/{total})"
+    )
+
+    best_idx = None
+    best = None
+    if attempts:
+        best_idx = max(
+            range(n),
+            key = lambda i: (
+                attempts[i]["solved"],
+                attempts[i]["avg_pct"],
+                attempts[i]["status"] == "ok",
+                -i,
+            ),
+        )
+        best = attempts[best_idx]
+        rep = _pick_attempt_representative(best["results"])
+        if rep is not None and rep["game"] is not None and best["function"] is not None:
+            print(
+                f"\nBest attempt (#{best_idx + 1}, {best['solved']}/{total} solved) — "
+                f"representative puzzle (difficulty={rep['difficulty']}, seed={rep['seed']} — "
+                f"{rep['valid_moves']}/{rep['difficulty']} valid moves, {rep['outcome']}):\n"
+            )
+            print_side_by_side(best["function"], rep["game"].pretty())
+        elif best["function"] is not None:
+            print(f"\nBest attempt (#{best_idx + 1}, {best['status']}):\n")
+            print(best["function"])
+        else:
+            print("\nNo runnable `strategy` function found in any attempt.")
+
+    return {
+        "solved_counts": solved_counts,
+        "avg_solved": avg_solved,
+        "avg_moves_pct": avg_moves_pct,
+        "best_solved": best_solved,
+        "n": n,
+        "total": total,
+        "at_least_half": at_least_half,
+        "beat_greedy": beat_greedy,
+        "greedy_solved": greedy_solved,
+        "best_index": best_idx,
+        "best": best,
+        "attempts": attempts,
+    }
 
 
 def play_response(response, difficulty = 30, seed = 42):
