@@ -268,15 +268,24 @@ def _visible_len(text):
     return len(_ANSI_COLOR.sub("", text))
 
 
-def print_side_by_side(left, right, gap = "   "):
-    """Print two multi-line blocks of text side by side, to save vertical space."""
+def print_side_by_side(left, right, gap = "   ", max_width = 76):
+    """Print two text blocks side by side, or stacked if wider than max_width."""
     left_lines = left.split("\n")
     right_lines = right.split("\n")
-    width = max(_visible_len(line) for line in left_lines)
+    left_width = max(_visible_len(line) for line in left_lines)
+    right_width = max(_visible_len(line) for line in right_lines)
+    if max_width is not None and left_width + len(gap) + right_width > max_width:
+        print(left)
+        print()
+        print(right)
+        return
     for i in range(max(len(left_lines), len(right_lines))):
         l = left_lines[i] if i < len(left_lines) else ""
         r = right_lines[i] if i < len(right_lines) else ""
-        print(l + " " * (width - _visible_len(l)) + gap + r)
+        if r:
+            print(l + " " * (left_width - _visible_len(l)) + gap + r)
+        else:
+            print(l)
 
 
 def play_strategy(function, difficulty = 40, seed = None):
@@ -345,7 +354,7 @@ def _difficulty_tier(difficulty: int) -> str:
 
 
 def _pick_representative(results):
-    """Pick one puzzle result to display alongside the strategy."""
+    """Pick one puzzle result to display with the strategy."""
     with_games = [r for r in results if r.get("game") is not None]
     if not with_games:
         return None
@@ -666,7 +675,9 @@ def evaluate_response(response, puzzles = BENCHMARK_PUZZLES):
             f"\nRepresentative puzzle (difficulty={rep['difficulty']}, seed={rep['seed']}: "
             f"{rep['valid_moves']}/{rep['difficulty']} valid moves, {rep['outcome']}):\n"
         )
-        print_side_by_side(function, rep["game"].pretty())
+        print(rep["game"].pretty())
+        print()
+        print(function)
 
     return summary
 
@@ -744,7 +755,9 @@ def evaluate_responses(responses, puzzles = BENCHMARK_PUZZLES):
                 f"representative puzzle (difficulty={rep['difficulty']}, seed={rep['seed']}: "
                 f"{rep['valid_moves']}/{rep['difficulty']} valid moves, {rep['outcome']}):\n"
             )
-            print_side_by_side(best["function"], rep["game"].pretty())
+            print(rep["game"].pretty())
+            print()
+            print(best["function"])
         elif best["function"] is not None:
             print(f"\nBest attempt (#{best_idx + 1}, {best['status']}):\n")
             print(best["function"])
@@ -783,7 +796,9 @@ def play_response(response, difficulty = 30, seed = 42):
     if game is None:
         print(function)
     else:
-        print_side_by_side(function, game.pretty())
+        print(game.pretty())
+        print()
+        print(function)
 
 
 COMPLETIONS_LOG = "outputs/completions_log.jsonl"
@@ -848,11 +863,15 @@ def log_completion(function, valid_moves, game_state, reward, game = None,
                     display_function = "\n".join(lines[:14]) + "\n    ..."
                 else:
                     display_function = function
-                print_side_by_side(display_function, board_game.pretty())
+                print(board_game.pretty())
+                print()
+                print(display_function)
     elif game is not None and show_board is not False:
         print(f"\n Valid moves: {valid_moves}, Final state: {game_state}, Reward: {reward}")
         display_function = function if _completion_index % 5 == 0 else (
             function[:200] + "..." if len(function) > 200 else function
         )
-        print_side_by_side(display_function, game.pretty())
+        print(game.pretty())
+        print()
+        print(display_function)
     _completion_index += 1
