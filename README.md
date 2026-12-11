@@ -1,6 +1,6 @@
 Provides a Jupyter Notebook (`Gemma4_(E4B)_Reinforcement_Learning_Sudoku_Game.ipynb`) that runs on AMD Radeon machines to fine-tune Gemma 4 E4B (`unsloth/gemma-4-E4B-it`) to play Sudoku using GRPO and Unsloth.
 The attached presentation explains the why and how of fine-tuning. The notebook contains code for Sudoku too.
-The learning parameters are adjusted for a 48 GB AMD Radeon PRO W7900 so the 10-step training run completes in about 9 minutes (about 13 minutes end to end, using about 21 GB of VRAM), for a workshop-length session.
+The learning parameters are adjusted for a 48 GB AMD Radeon PRO W7900 so the 8-step training run (`max_steps=8`) completes in about 7½ minutes (about 11½ minutes end to end, using about 21 GB of VRAM), for a workshop-length session.
 
 The notebook keeps the RL-specific parts in view (a toy GRPO loop that runs on the CPU, the prompt,
 the reward functions, the trainer) and imports the rest from two files next to it, so run it from a
