@@ -1,7 +1,6 @@
 Provides a Jupyter Notebook that runs on AMD Radeon machines to fine-tune a model to play Sudoku using GRPO and unsloth.
 The attached presentation explains the why and how of fine-tuning. The notebook contains code for Sudoku too.
-The learning parameters were adjusted to complete a training run in 20-30 minutes,
-for a workshop-length presentation.
+The learning parameters are tuned for a 48 GB AMD Radeon PRO W7900 (`num_generations=8`, `num_iterations=2`, `lora_rank=16`, `max_completion_length=576`, `max_steps=12`, ~15 GB peak VRAM) so the training cell completes in about 5 to 6 minutes (about 10 minutes end to end), fitting comfortably inside a workshop session.
 
 The notebook keeps the RL-specific parts in view (a toy GRPO loop that runs on the CPU, the prompt,
 the reward functions, the trainer) and imports the rest from two files next to it, so run it from a
@@ -9,7 +8,7 @@ clone of this repository:
 
 | File | Contents |
 |---|---|
-| `sudoku_env.py` | The Sudoku game and the sandboxed harness that plays model-written strategies |
+| `sudoku_env.py` | The Sudoku game, sandboxed 3-puzzle training suite, fixed 10-puzzle benchmark, and naive greedy baseline |
 | `workshop_utils.py` | Loading Gemma 4 with LoRA, generation, the prompt dataset, saving and export |
 
 ## Bonus: SFT notebook
@@ -24,8 +23,8 @@ regenerates it.
 
 ## Slides
 
-The deck for the talk is 21 slides on the AMD corporate template, with a notebook
-access slide up front, two section dividers ("Part 1: The Concepts" and "Part 2:
+The deck for the talk is 24 slides on the AMD corporate template, with Wi-Fi, notebook
+access, and Developer Program prerequisite slides up front, two section dividers ("Part 1: The Concepts" and "Part 2:
 Hands-On") separating the theory from the hands-on walkthrough, and full-bleed AMD
 background imagery. It ends with two AI DevDay World Tour event slides: the Jenga
 swag giveaway and the session feedback survey (QR code).

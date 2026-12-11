@@ -25,7 +25,12 @@ gemma4_models = [
 ] # More models at https://huggingface.co/unsloth
 
 
-def load_model(model_name = "unsloth/gemma-4-E2B-it", max_seq_length = 4096, lora_rank = 32):
+def load_model(
+    model_name = "unsloth/gemma-4-E2B-it",
+    max_seq_length = 2048,
+    lora_rank = 16,
+    fast_inference = False,
+):
     """Load Gemma 4 in 16-bit and attach LoRA adapters. Returns (model, tokenizer)."""
     # The workshop image ships the model under /models; elsewhere, download it from Hugging Face.
     if os.path.isdir("/models/" + model_name):
@@ -35,7 +40,7 @@ def load_model(model_name = "unsloth/gemma-4-E2B-it", max_seq_length = 4096, lor
         model_name = model_name,
         max_seq_length = max_seq_length,
         load_in_4bit = False, # False for LoRA 16bit
-        fast_inference = False, # Enable vLLM fast inference
+        fast_inference = fast_inference, # Enable vLLM fast inference when supported
     )
     model = FastVisionModel.get_peft_model(
         model,
@@ -52,7 +57,7 @@ def load_model(model_name = "unsloth/gemma-4-E2B-it", max_seq_length = 4096, lor
     return model, tokenizer
 
 
-def generate(model, tokenizer, question, max_new_tokens = 512, temperature = 1.0):
+def generate(model, tokenizer, question, max_new_tokens = 768, temperature = 1.0):
     """Stream the model's answer to one user message and return it as text."""
     text = tokenizer.apply_chat_template(
         [{"role": "user", "content": question}],
@@ -72,11 +77,43 @@ def generate(model, tokenizer, question, max_new_tokens = 512, temperature = 1.0
     return tokenizer.decode(output[0][inputs["input_ids"].shape[1]:], skip_special_tokens = True)
 
 
+def _count_prompt_tokens(tokenizer, messages):
+    """Return the exact token count of the chat-templated prompt."""
+    # Gemma 4's multimodal processor defaults to tokenize=False on apply_chat_template()
+    # and raises TypeError on tokenize=True with plain-string content. Use the underlying
+    # text tokenizer with tokenize=True so we always count tokens rather than characters.
+    text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    try:
+        encoded = text_tokenizer.apply_chat_template(
+            messages,
+            tokenize = True,
+            add_generation_prompt = True,
+        )
+    except (AttributeError, TypeError, ValueError):
+        text = tokenizer.apply_chat_template(
+            messages,
+            tokenize = False,
+            add_generation_prompt = True,
+        )
+        if callable(tokenizer):
+            encoded = tokenizer(text = text, add_special_tokens = False)
+        else:
+            encoded = text_tokenizer(text, add_special_tokens = False)
+
+    ids = encoded["input_ids"] if hasattr(encoded, "get") and "input_ids" in encoded else encoded
+    assert not isinstance(ids, str), "apply_chat_template returned text instead of token IDs"
+    if hasattr(ids, "shape"):
+        return int(ids.shape[-1])
+    if ids and isinstance(ids[0], (list, tuple)):
+        return len(ids[0])
+    return len(ids)
+
+
 def make_dataset(tokenizer, prompt, size = 1000):
     """Build the GRPO dataset: the same prompt repeated, with no answers. Returns (dataset, prompt_length)."""
     messages = [{"role": "user", "content": prompt}]
     dataset = Dataset.from_list([{"prompt": messages, "answer": 0}] * size)
-    prompt_length = len(tokenizer.apply_chat_template(messages, add_generation_prompt = True))
+    prompt_length = _count_prompt_tokens(tokenizer, messages)
     return dataset, prompt_length
 
 

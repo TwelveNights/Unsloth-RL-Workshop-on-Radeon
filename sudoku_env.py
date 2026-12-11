@@ -227,7 +227,11 @@ def _execute_strategy(strategy: Callable, game: SudokuGame):
                 # Invalid move = game fails, but return valid_moves made so far
                 return valid_moves, "failed"
 
+        except TimeoutError:
+            raise
         except Exception:
+            if valid_moves == 0:
+                raise
             return valid_moves, "failed"
 
     if valid_moves >= max_moves and game.state() == "ongoing":
@@ -236,10 +240,10 @@ def _execute_strategy(strategy: Callable, game: SudokuGame):
     return valid_moves, game.state()
 
 
-# A 5-second limit keeps the session brief; upstream Unsloth uses 10 seconds.
-@execute_with_time_limit(5)
+# A 2-second limit keeps the session brief; a 9x9 pure-Python solver runs in milliseconds.
+@execute_with_time_limit(2)
 def execute_strategy(strategy: Callable, game: SudokuGame):
-    """Execute strategy with a 5-second time limit."""
+    """Execute strategy with a 2-second time limit."""
     return _execute_strategy(strategy, game)
 
 
@@ -306,12 +310,198 @@ def play_strategy(function, difficulty = 40, seed = None):
     return game_state, valid_moves, game
 
 
+SUITE_DIFFICULTIES = (35, 40, 45)
+
+BENCHMARK_PUZZLES = (
+    (25, 100), (30, 101),  # Easy
+    (35, 102), (35, 103),  # Medium
+    (40, 104), (40, 105),  # Medium
+    (45, 106), (45, 107),  # Hard
+    (50, 108), (50, 109),  # Hard
+)
+
+GREEDY_STRATEGY_CODE = """def strategy(board, initial):
+    for r in range(9):
+        for c in range(9):
+            if board[r][c] == 0 and initial[r][c] == 0:
+                used = set(board[r]) | {board[i][c] for i in range(9)}
+                br, bc = 3 * (r // 3), 3 * (c // 3)
+                for i in range(br, br + 3):
+                    for j in range(bc, bc + 3):
+                        used.add(board[i][j])
+                for n in range(1, 10):
+                    if n not in used:
+                        return (r, c, n)
+    return (0, 0, 1)"""
+
+
+def _difficulty_tier(difficulty: int) -> str:
+    """Group puzzle difficulties into Easy, Medium, and Hard tiers."""
+    if difficulty <= 30:
+        return "Easy"
+    if difficulty <= 40:
+        return "Medium"
+    return "Hard"
+
+
+def _pick_representative(results):
+    """Pick the most informative puzzle result to display alongside the strategy."""
+    with_games = [r for r in results if r.get("game") is not None]
+    if not with_games:
+        return None
+    solved = [r for r in with_games if r["outcome"] == "success"]
+    if solved:
+        return max(solved, key = lambda r: (r["difficulty"], r["valid_moves"]))
+    return max(
+        with_games,
+        key = lambda r: (r["valid_moves"] / max(r["difficulty"], 1), r["valid_moves"], r["difficulty"]),
+    )
+
+
+def _summarize_tiers(results):
+    """Aggregate solved counts and per-puzzle results by difficulty tier."""
+    tiers = {}
+    for tier_name in ("Easy", "Medium", "Hard"):
+        tier_results = [r for r in results if _difficulty_tier(r["difficulty"]) == tier_name]
+        if tier_results:
+            tier_moves = sum(r["valid_moves"] for r in tier_results)
+            tier_empty = sum(r["difficulty"] for r in tier_results)
+            tiers[tier_name] = {
+                "solved": sum(1 for r in tier_results if r["outcome"] == "success"),
+                "total": len(tier_results),
+                "avg_pct": (tier_moves / tier_empty * 100.0) if tier_empty else 0.0,
+                "results": tier_results,
+            }
+    return tiers
+
+
+def _compile_sandboxed_strategy(function):
+    """Validate and compile a model-written strategy once. Returns (status, strategy)."""
+    if function is None:
+        return "no_function", None
+    ok, info = check_python_modules(function)
+    if "error" in info:
+        return "no_function", None
+    if not ok:
+        return "disallowed_imports", None
+
+    try:
+        strategy = create_locked_down_function(function)
+    except Exception:
+        return "compile_error", None
+    return "ok", strategy
+
+
+def _run_puzzle_list(function, puzzles, short_circuit_timeout = True):
+    """Run one sandboxed strategy across a list of (difficulty, seed) puzzles."""
+    puzzles = list(puzzles)
+    status, strategy = _compile_sandboxed_strategy(function)
+    if status != "ok":
+        outcome = "compile_error" if status == "compile_error" else "no_function"
+        results = [
+            {"difficulty": d, "seed": s, "outcome": outcome, "valid_moves": 0, "game": None}
+            for d, s in puzzles
+        ]
+        return {
+            "status": status,
+            "results": results,
+            "solved": 0,
+            "total": len(puzzles),
+            "total_valid_moves": 0,
+            "total_empty_cells": sum(d for d, _ in puzzles),
+            "avg_valid_moves": 0.0,
+            "avg_pct": 0.0,
+            "tiers": _summarize_tiers(results),
+            "representative": None,
+            "representative_game": None,
+        }
+
+    results = []
+    timed_out_at = None
+    consecutive_zero_timeouts = 0
+    for idx, (difficulty, puzzle_seed) in enumerate(puzzles):
+        if short_circuit_timeout and (
+            (timed_out_at is not None and difficulty >= timed_out_at)
+            or consecutive_zero_timeouts >= 2
+        ):
+            results.append({
+                "difficulty": difficulty,
+                "seed": puzzle_seed,
+                "outcome": "timeout",
+                "valid_moves": 0,
+                "game": None,
+            })
+            continue
+
+        game = SudokuGame(difficulty = difficulty, seed = puzzle_seed)
+        try:
+            valid_moves, game_state = execute_strategy(strategy, game)
+        except TimeoutError:
+            outcome, valid_moves = "timeout", 0
+            if game.moves() == 0:
+                consecutive_zero_timeouts += 1
+                if idx == 0:
+                    timed_out_at = difficulty
+            else:
+                consecutive_zero_timeouts = 0
+            if timed_out_at is None and len(puzzles) <= 4:
+                timed_out_at = difficulty
+        except Exception:
+            outcome, valid_moves = "exception", 0
+            consecutive_zero_timeouts = 0
+        else:
+            consecutive_zero_timeouts = 0
+            outcome = "success" if valid_moves == difficulty else game_state
+
+        results.append({
+            "difficulty": difficulty,
+            "seed": puzzle_seed,
+            "outcome": outcome,
+            "valid_moves": valid_moves,
+            "game": game,
+        })
+
+    total = len(results)
+    solved = sum(1 for r in results if r["outcome"] == "success")
+    total_valid_moves = sum(r["valid_moves"] for r in results)
+    total_empty_cells = sum(r["difficulty"] for r in results)
+    avg_valid_moves = (total_valid_moves / total) if total else 0.0
+    avg_pct = (total_valid_moves / total_empty_cells * 100.0) if total_empty_cells else 0.0
+    rep = _pick_representative(results)
+    return {
+        "status": "ok",
+        "results": results,
+        "solved": solved,
+        "total": total,
+        "total_valid_moves": total_valid_moves,
+        "total_empty_cells": total_empty_cells,
+        "avg_valid_moves": avg_valid_moves,
+        "avg_pct": avg_pct,
+        "tiers": _summarize_tiers(results),
+        "representative": rep,
+        "representative_game": rep["game"] if rep is not None else None,
+    }
+
+
+def play_suite(function, difficulties = SUITE_DIFFICULTIES, seed = None):
+    """Sandbox a model-written strategy and play it across multiple difficulties.
+
+    Uses deterministic derived seeds from `seed` so every candidate in a GRPO group
+    faces the exact same puzzle suite. Returns a dict with per-puzzle `results`
+    (each containing difficulty, seed, outcome, valid_moves, game) plus aggregate counts.
+    """
+    base_seed = random.randrange(1_000_000) if seed is None else int(seed)
+    puzzles = [(int(d), base_seed * 1000 + i) for i, d in enumerate(difficulties)]
+    return _run_puzzle_list(function, puzzles, short_circuit_timeout = True)
+
+
 def check_rewards(solved_reward, reward_per_valid_move, no_valid_moves_reward,
-                  timeout_reward, exception_reward, difficulty = 40):
+                  timeout_reward, exception_reward, difficulty = None,
+                  difficulties = SUITE_DIFFICULTIES):
     """Check the scores chosen for Reward 3 before training with them.
 
     Raises ValueError with a hint when a value is missing or breaks one of the
-    design rules; otherwise prints what a few example attempts would score.
+    design rules; otherwise prints what example attempts would score.
     """
     rewards = {
         "solved_reward": solved_reward,
@@ -320,18 +510,28 @@ def check_rewards(solved_reward, reward_per_valid_move, no_valid_moves_reward,
         "timeout_reward": timeout_reward,
         "exception_reward": exception_reward,
     }
-    missing = [name for name, value in rewards.items() if not isinstance(value, (int, float))]
+    missing = [
+        name for name, value in rewards.items()
+        if not isinstance(value, (int, float)) or isinstance(value, bool)
+    ]
     if missing:
         raise ValueError(f"Fill in a number for: {', '.join(missing)}")
+
+    if difficulty is not None:
+        suite_diffs = (int(difficulty),) if isinstance(difficulty, (int, float)) else tuple(int(d) for d in difficulty)
+    else:
+        suite_diffs = tuple(int(d) for d in difficulties)
+    max_difficulty = max(suite_diffs)
 
     problems = []
     if reward_per_valid_move <= 0:
         problems.append("reward_per_valid_move should be positive, so a strategy that makes more "
                         "legal moves scores higher.")
-    best_partial = (difficulty - 1) * reward_per_valid_move
+    best_partial = (max_difficulty - 1) * reward_per_valid_move
     if solved_reward <= best_partial:
-        problems.append(f"solved_reward should beat the best failed attempt ({difficulty - 1} legal "
-                        f"moves = {best_partial:g}); otherwise finishing the puzzle is not worth it.")
+        problems.append(f"solved_reward should beat the best failed attempt on the hardest puzzle "
+                        f"({max_difficulty - 1} legal moves = {best_partial:g}); otherwise finishing "
+                        "the puzzle is not worth it.")
     for name in ("no_valid_moves_reward", "timeout_reward", "exception_reward"):
         if rewards[name] >= 0:
             problems.append(f"{name} should be negative, so a strategy that never makes a legal "
@@ -339,16 +539,107 @@ def check_rewards(solved_reward, reward_per_valid_move, no_valid_moves_reward,
     if problems:
         raise ValueError("Reward design needs another look:\n- " + "\n- ".join(problems))
 
-    print("Reward design looks good. Example scores:")
-    for label, score in [
-        ("Solved the puzzle", solved_reward),
-        (f"{difficulty - 1} legal moves, then an illegal one", best_partial),
+    print(f"Reward design looks good for difficulties {suite_diffs}. Example scores:")
+    examples = [("Solved every puzzle", solved_reward)]
+    if len(suite_diffs) > 1:
+        partial_moves = [min(20, d - 1) for d in suite_diffs[1:]]
+        mixed = (solved_reward + sum(m * reward_per_valid_move for m in partial_moves)) / len(suite_diffs)
+        examples.append((f"Solved 1 of {len(suite_diffs)}, partial on the rest", round(mixed, 2)))
+    examples.extend([
+        (f"{max_difficulty - 1} legal moves, then an illegal one", best_partial),
         ("5 legal moves, then an illegal one", 5 * reward_per_valid_move),
         ("Illegal first move", no_valid_moves_reward),
         ("Timed out", timeout_reward),
         ("Raised an exception", exception_reward),
-    ]:
-        print(f"  {label:<36} {score:g}")
+    ])
+    for label, score in examples:
+        print(f"  {label:<42} {score:g}")
+
+
+def greedy_baseline(puzzles = BENCHMARK_PUZZLES, verbose = True):
+    """Run the naive left-to-right greedy strategy on the benchmark as a score to beat."""
+    summary = _run_puzzle_list(GREEDY_STRATEGY_CODE, puzzles, short_circuit_timeout = False)
+    if verbose:
+        tier_text = ", ".join(
+            f"{name} {info['solved']}/{info['total']}"
+            for name, info in summary["tiers"].items()
+        )
+        print(
+            f"Score to beat — naive greedy scan: "
+            f"{summary['solved']}/{summary['total']} solved, "
+            f"{summary['avg_pct']:.1f}% legal moves "
+            f"({summary['total_valid_moves']}/{summary['total_empty_cells']}; {tier_text})"
+        )
+    return summary
+
+
+def evaluate_response(response, puzzles = BENCHMARK_PUZZLES):
+    """Extract the strategy from a model response and benchmark it on fixed puzzles.
+
+    Prints a tier-by-tier scoreboard and one representative puzzle side-by-side with
+    the extracted code, and returns the benchmark summary dict.
+    """
+    puzzles = list(puzzles)
+    function = extract_function(response)
+    if function is None:
+        print("No `strategy` function found in the output (prose instead of code), nothing to play.")
+        return {
+            "status": "no_function",
+            "solved": 0,
+            "total": len(puzzles),
+            "avg_pct": 0.0,
+            "tiers": {},
+            "results": [],
+            "function": None,
+        }
+
+    ok, info = check_python_modules(function)
+    if "error" in info or not ok:
+        print("Extracted function uses disallowed imports or has syntax errors, nothing to play.")
+        print(function)
+        return {
+            "status": "no_function" if "error" in info else "disallowed_imports",
+            "solved": 0,
+            "total": len(puzzles),
+            "avg_pct": 0.0,
+            "tiers": {},
+            "results": [],
+            "function": function,
+        }
+
+    summary = _run_puzzle_list(function, puzzles, short_circuit_timeout = True)
+    summary["function"] = function
+
+    if summary["status"] == "compile_error":
+        print("Extracted function failed to compile in the sandbox, nothing to play.")
+        print(function)
+        return summary
+
+    print(f"=== {summary['total']}-Puzzle Sudoku Benchmark ===")
+    print(
+        f"Solved: {summary['solved']}/{summary['total']}  |  "
+        f"Avg legal moves: {summary['avg_pct']:.1f}% "
+        f"({summary['total_valid_moves']}/{summary['total_empty_cells']})"
+    )
+    tier_ranges = {"Easy": "25-30", "Medium": "35-40", "Hard": "45-50"}
+    for name, info in summary["tiers"].items():
+        detail = ", ".join(
+            f"{r['valid_moves']}/{r['difficulty']} {'ok' if r['outcome'] == 'success' else r['outcome']}"
+            for r in info["results"]
+        )
+        span = tier_ranges.get(name, "")
+        label = f"{name} ({span})" if span else name
+        print(f"  {label:<14} {info['solved']}/{info['total']} solved  [{detail}]")
+
+    rep = summary["representative"]
+    if rep is not None and rep["game"] is not None:
+        print(
+            f"\nRepresentative puzzle (difficulty={rep['difficulty']}, seed={rep['seed']} — "
+            f"{rep['valid_moves']}/{rep['difficulty']} valid moves, {rep['outcome']}):\n"
+        )
+        print_side_by_side(function, rep["game"].pretty())
+
+    return summary
 
 
 def play_response(response, difficulty = 30, seed = 42):
@@ -374,24 +665,67 @@ COMPLETIONS_LOG = "outputs/completions_log.jsonl"
 _completion_index = 0
 
 
-def log_completion(function, valid_moves, game_state, reward, game = None):
-    """Append a scored completion to COMPLETIONS_LOG and, if a game was played, print it.
+def log_completion(function, valid_moves, game_state, reward, game = None,
+                   suite = None, show_board = None):
+    """Append a scored completion to COMPLETIONS_LOG and print a compact summary.
 
-    Every completion goes to the JSONL file; on the console, one in five strategies is
-    printed in full and the rest are cut to 200 characters.
+    In multi-puzzle suite mode (`suite` provided), prints one compact line per
+    candidate and only shows the side-by-side board when `show_board=True` (or
+    every 5th completion if `show_board` is omitted).
     """
     global _completion_index
     os.makedirs(os.path.dirname(COMPLETIONS_LOG), exist_ok = True)
+    record = {
+        "index": _completion_index,
+        "function": function,
+        "valid_moves": valid_moves,
+        "game_state": game_state,
+        "reward": reward,
+    }
+    if suite is not None:
+        record["solved"] = suite["solved"]
+        record["total"] = suite["total"]
+        record["puzzles"] = [
+            {
+                "difficulty": r["difficulty"],
+                "seed": r["seed"],
+                "outcome": r["outcome"],
+                "valid_moves": r["valid_moves"],
+            }
+            for r in suite["results"]
+        ]
     with open(COMPLETIONS_LOG, "a") as f:
-        f.write(json.dumps({
-            "index": _completion_index,
-            "function": function,
-            "valid_moves": valid_moves,
-            "game_state": game_state,
-            "reward": reward,
-        }) + "\n")
+        f.write(json.dumps(record) + "\n")
 
-    if game is not None:
+    if suite is not None:
+        if suite["status"] != "ok":
+            print(f"  [#{_completion_index:03d}] {suite['status']} | reward={reward:.2f}")
+        else:
+            parts = ", ".join(
+                f"{r['valid_moves']}/{r['difficulty']} {'ok' if r['outcome'] == 'success' else r['outcome']}"
+                for r in suite["results"]
+            )
+            tag = "  *best*" if show_board else ""
+            print(
+                f"  [#{_completion_index:03d}] solved {suite['solved']}/{suite['total']} "
+                f"({parts}) | reward={reward:.2f}{tag}"
+            )
+            should_show = show_board if show_board is not None else (_completion_index % 5 == 0)
+            rep = suite.get("representative")
+            board_game = game if game is not None else (rep["game"] if rep is not None else None)
+            if should_show and board_game is not None and function is not None:
+                if rep is not None:
+                    print(
+                        f"  Best board (difficulty={rep['difficulty']}, "
+                        f"{rep['valid_moves']}/{rep['difficulty']} moves, {rep['outcome']}):"
+                    )
+                lines = function.splitlines()
+                if len(lines) > 15 and _completion_index % 5 != 0:
+                    display_function = "\n".join(lines[:14]) + "\n    ..."
+                else:
+                    display_function = function
+                print_side_by_side(display_function, board_game.pretty())
+    elif game is not None and show_board is not False:
         print(f"\n Valid moves: {valid_moves}, Final state: {game_state}, Reward: {reward}")
         display_function = function if _completion_index % 5 == 0 else (
             function[:200] + "..." if len(function) > 200 else function
