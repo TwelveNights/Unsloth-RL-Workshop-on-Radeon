@@ -1,6 +1,6 @@
 Provides a Jupyter Notebook that runs on AMD Radeon machines to fine-tune a model to play Sudoku using GRPO and unsloth.
 The attached presentation explains the why and how of fine-tuning. The notebook contains code for Sudoku too.
-The learning parameters are tuned for a 48 GB AMD Radeon PRO W7900 (`num_generations=8`, `num_iterations=2`, `lora_rank=16`, `max_completion_length=576`, `max_steps=12`, ~15 GB peak VRAM) so the training cell completes in about 5 to 6 minutes (about 10 minutes end to end), fitting comfortably inside a workshop session.
+The learning parameters are tuned for a 48 GB AMD Radeon PRO W7900 (`num_generations=8`, `num_iterations=2`, `lora_rank=16`, `max_completion_length=576`, `max_steps=16`, ~15 GB peak VRAM) so the training cell completes in about 8½ minutes (about 11½ minutes end to end), fitting comfortably inside a workshop session.
 
 The notebook keeps the RL-specific parts in view (a toy GRPO loop that runs on the CPU, the prompt,
 the reward functions, the trainer) and imports the rest from two files next to it, so run it from a
